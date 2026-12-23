@@ -93,11 +93,12 @@ document.addEventListener('DOMContentLoaded', init);
 async function init() {
   const token = getToken();
   const promesseJoueurs = chargerListeJoueurs();
-  const promesseMoi = token ? apiGet('moi', { token }) : Promise.resolve(null);
+  // Session Supabase existante (après un rechargement de la page) : profil du joueur, ou null.
+  const promesseMoi = monProfil();
 
   document.getElementById('btn-connexion').addEventListener('click', connexion);
   document.querySelectorAll('.onglet').forEach(b => b.addEventListener('click', () => changerOnglet(b.dataset.vue)));
-  document.getElementById('btn-deconnexion').addEventListener('click', () => { clearToken(); location.reload(); });
+  document.getElementById('btn-deconnexion').addEventListener('click', async () => { await deconnecterJoueur(); clearToken(); location.reload(); });
   document.getElementById('select-journee').addEventListener('change', e => chargerJournee(Number(e.target.value)));
   document.getElementById('btn-aleatoire').addEventListener('click', aleatoireJournee);
   document.querySelectorAll('.sous-onglet').forEach(b => b.addEventListener('click', () => {
@@ -133,18 +134,14 @@ async function init() {
     return;
   }
 
-  if (reponseMoi && reponseMoi.success) {
-    afficherApp(reponseMoi.joueur);
+  if (reponseMoi) {
+    afficherApp({
+      idJoueur: reponseMoi.id,
+      nomAffiche: reponseMoi.prenom + ' ' + reponseMoi.nom,
+      estAdmin: reponseMoi.est_admin,
+    });
     return;
   }
-  if (reponseMoi && reponseMoi.reason === 'erreur_reseau') {
-    // Ne PAS effacer le token ici : ce n'est pas un token invalide, juste
-    // un souci reseau/serveur passager. L'effacer forcerait une reconnexion
-    // pour rien une fois le probleme resolu.
-    afficherErreurChargement_();
-    return;
-  }
-  if (token) clearToken();
   document.getElementById('vue-connexion').style.display = 'flex';
 }
 
@@ -153,43 +150,38 @@ function afficherErreurChargement_() {
 }
 
 async function chargerListeJoueurs() {
-  const reponse = await apiGet('listeJoueurs');
-  const select = document.getElementById('select-joueur');
-  if (reponse.success) {
-    select.innerHTML = '<option value="">Choisis ton nom</option>';
-    listeJoueursGlobale = reponse.joueurs;
-    reponse.joueurs.forEach(j => {
-      const opt = document.createElement('option');
-      opt.value = j.idJoueur;
-      opt.textContent = j.nomAffiche;
-      select.appendChild(opt);
-    });
-  } else {
-    select.innerHTML = '<option value="">Erreur de chargement, recharge la page</option>';
-  }
+  // Liste des membres de la ligue (sert aux menus admin : historique, retrait).
+  listeJoueursGlobale = await listeMembresAdmin();
 }
 
 async function connexion() {
-  const idJoueur = document.getElementById('select-joueur').value;
+  const nom = document.getElementById('input-nom').value.trim();
+  const prenom = document.getElementById('input-prenom').value.trim();
   const motDePasse = document.getElementById('input-mdp').value;
   const erreur = document.getElementById('erreur-connexion');
   erreur.textContent = '';
 
-  if (!idJoueur || !motDePasse) {
-    erreur.textContent = 'Choisis ton nom et entre un mot de passe.';
+  if (!nom || !prenom || !motDePasse) {
+    erreur.textContent = 'Entre ton nom, ton prénom et ton mot de passe.';
     return;
   }
 
-  const reponse = await apiPost('connexion', { idJoueur: Number(idJoueur), motDePasse });
-  if (!reponse.success) {
-    if (reponse.reason === 'mot_de_passe_incorrect') erreur.textContent = 'Mot de passe incorrect.';
-    else if (reponse.reason === 'mot_de_passe_non_defini') erreur.textContent = "Ton mot de passe n'a pas encore été créé, demande à Berni.";
-    else erreur.textContent = 'Une erreur est survenue, reessaie.';
+  const reponse = await connecterJoueur(nom, prenom, motDePasse);
+  if (!reponse.ok) {
+    // Même message pour un nom inconnu et un mot de passe faux : on ne dit pas qui est inscrit.
+    erreur.textContent = 'Nom, prénom ou mot de passe incorrect.';
     return;
   }
-  setToken(reponse.token);
-  const infos = await apiGet('moi', { token: reponse.token });
-  afficherApp(infos.joueur);
+  const profil = await monProfil();
+  if (!profil) {
+    erreur.textContent = 'Connexion impossible, réessaie.';
+    return;
+  }
+  afficherApp({
+    idJoueur: profil.id,
+    nomAffiche: profil.prenom + ' ' + profil.nom,
+    estAdmin: profil.est_admin,
+  });
 }
 
 async function afficherApp(joueur) {
@@ -222,8 +214,8 @@ async function afficherApp(joueur) {
   }
 
   const [reponseJournee, reponseStatuts] = await Promise.all([
-    apiGet('journeeActuelle'),
-    apiGet('statutJournees'),
+    journeeActuelle(),
+    statutJournees(),
   ]);
   if (reponseStatuts.success) statutJourneesGlobal = reponseStatuts.statuts;
   const journeeDepart = reponseJournee.success ? reponseJournee.journee : 1;
@@ -233,7 +225,8 @@ async function afficherApp(joueur) {
 
 async function chargerBandeauEnAttente() {
   const conteneur = document.getElementById('bandeau-en-attente');
-  const reponse = await apiGet('matchsEnAttente');
+  // Matchs reportés (statut 'reporte').
+  const reponse = await matchsEnAttente();
   if (!reponse.success || !reponse.matchs.length) {
     conteneur.style.display = 'none';
     return;
@@ -287,7 +280,7 @@ let statutJourneesGlobal = null;
 
 async function peuplerSelectJournee_() {
   if (!statutJourneesGlobal) {
-    const rep = await apiGet('statutJournees');
+    const rep = await statutJournees();
     statutJourneesGlobal = rep.success ? rep.statuts : [];
   }
 
@@ -329,41 +322,10 @@ async function chargerJournee(n) {
   const journeeTerminee = statut && statut.toutesTerminees;
   document.querySelector('.pied-journee').style.display = journeeTerminee ? 'none' : 'flex';
 
-  if (journeeTerminee) {
-    const reponse = await apiGet('resultatsJournee', { token: getToken(), journee: n, idJoueurCible: idJoueurAffiche });
-    if (monChargement !== chargementEnCours) return;
-    if (!reponse.success) return;
-    reponse.matchs.forEach(m => conteneur.appendChild(construireLigneResultat(m)));
-
-    const bonusLigne = document.createElement('div');
-    bonusLigne.className = 'ligne-bonus';
-    if (reponse.bonus > 0) {
-      bonusLigne.textContent = `Bonus journée : ${reponse.nbBonnes}/9 bonnes réponses → +${reponse.bonus} points`;
-      bonusLigne.classList.add('gagne');
-    } else {
-      bonusLigne.textContent = `Bonus journée : ${reponse.nbBonnes}/9 bonnes réponses → aucun bonus (6/9 minimum)`;
-      bonusLigne.classList.add('perdu');
-    }
-    conteneur.appendChild(bonusLigne);
-    return;
-  }
-
-  const reponse = await apiGet('pronosJournee', { token: getToken(), journee: n, idJoueurCible: idJoueurAffiche });
+  // Journée terminée ou non : même affichage, les matchs passés sont verrouillés.
+  const reponse = await pronosJournee(n);
   if (monChargement !== chargementEnCours) return;
   if (!reponse.success) return;
-
-  // Si des matchs sont en cours, va chercher la minute de jeu en plus
-  // (endpoint dedie, pas stocke en Sheet) et l'attache a chaque match
-  // avant de construire les lignes.
-  if (reponse.matchs.some(m => m.statut === 'en_cours')) {
-    const reponseMinutes = await apiGet('minutesEnDirect', { token: getToken(), journee: n });
-    if (monChargement !== chargementEnCours) return;
-    if (reponseMinutes.success) {
-      reponse.matchs.forEach(m => {
-        m.minuteAffichee = reponseMinutes.minutes[`${m.domicile}|${m.exterieur}`] || '';
-      });
-    }
-  }
 
   reponse.matchs.forEach(m => conteneur.appendChild(construireLigneMatch(m)));
   majCompteur(reponse.matchs);
@@ -373,9 +335,7 @@ async function chargerBandeauStats(journee) {
   const conteneur = document.getElementById('bandeau-stats-journee');
   if (!conteneur) return;
   try {
-    const params = { token: getToken(), journee };
-    if (idJoueurAffiche) params.idJoueurCible = idJoueurAffiche;
-    const r = await apiGet('statsJournee', params);
+    const r = await statsJournee(journee);
     if (journee !== journeeCourante) return;
     if (!r.success || r.aucunPoint) {
       conteneur.style.display = 'none';
@@ -427,7 +387,7 @@ async function chargerBandeauStats(journee) {
 
 async function chargerBandeauBonus(journee) {
   const conteneur = document.getElementById('bandeau-bonus');
-  const reponse = await apiGet('bonusJournee', { token: getToken(), journee });
+  const reponse = await bonusJournee(journee);
   if (!reponse.success || !reponse.paliers.length) {
     conteneur.style.display = 'none';
     return;
@@ -439,7 +399,7 @@ async function chargerBandeauBonus(journee) {
 
   const btnTitre = document.createElement('button');
   btnTitre.className = 'bandeau-bonus-titre';
-  btnTitre.textContent = 'Bonus de la journée ▾';
+  btnTitre.textContent = reponse.provisoire ? 'Bonus de la journée (provisoire) ▾' : 'Bonus de la journée ▾';
 
   const contenu = document.createElement('div');
   contenu.className = 'bandeau-bonus-contenu';
@@ -494,9 +454,7 @@ async function afficherDetailBonus_(detail, joueur, journee) {
   detail.style.display = 'block';
   detail.innerHTML = '<p class="note">Chargement...</p>';
 
-  const reponse = await apiGet('pronosJoueurJournee', {
-    token: getToken(), idJoueurCible: joueur.idJoueur, journee,
-  });
+  const reponse = await pronosJoueurJournee(joueur.idJoueur, journee);
   if (!reponse.success) {
     detail.innerHTML = '<p class="note">Erreur de chargement.</p>';
     return;
@@ -640,7 +598,7 @@ function construireBoutonAutresPronos_(idMatch) {
     charge = true;
 
     liste.innerHTML = '<p class="note">Chargement...</p>';
-    const reponse = await apiGet('pronosDesAutres', { token: getToken(), idMatch });
+    const reponse = await pronosDesAutres(idMatch);
     if (!reponse.success || !reponse.groupes.length) {
       liste.innerHTML = '<p class="note">Personne n\'a encore pronostiqué ce match.</p>';
       return;
@@ -820,9 +778,7 @@ function construireLigneMatch(m) {
 async function envoyerProno(idMatch, prono, scoreDomicilePredit, scoreExterieurPredit, iconeEl) {
   iconeEl.textContent = '…';
   iconeEl.className = 'statut-match saving';
-  const reponse = await apiPost('sauvegarderProno', {
-    idMatch, prono, scoreDomicilePredit, scoreExterieurPredit, idJoueurCible: idJoueurAffiche,
-  });
+  const reponse = await sauvegarderProno(idMatch, prono, scoreDomicilePredit, scoreExterieurPredit);
   if (reponse.success) {
     iconeEl.textContent = '✓';
     iconeEl.className = 'statut-match saved';
@@ -837,7 +793,7 @@ async function envoyerProno(idMatch, prono, scoreDomicilePredit, scoreExterieurP
 }
 
 async function aleatoireJournee() {
-  await apiPost('pronoAleatoireJournee', { journee: journeeCourante, idJoueurCible: idJoueurAffiche });
+  await pronoAleatoireJournee(journeeCourante);
   chargerJournee(journeeCourante);
 }
 
@@ -845,7 +801,7 @@ let listeEquipesGlobale = [];
 
 async function chargerPronoFinal() {
   if (!listeEquipesGlobale.length) {
-    const repEquipes = await apiGet('listeEquipes');
+    const repEquipes = await listeEquipes();
     if (repEquipes.success) listeEquipesGlobale = repEquipes.equipes;
   }
 
@@ -863,7 +819,7 @@ async function chargerPronoFinal() {
   idsTop3.forEach(id => { document.getElementById(id).innerHTML = optionsTop3; });
   idsDescente.forEach(id => { document.getElementById(id).innerHTML = optionsDescente; });
 
-  const reponse = await apiGet('pronoFinal', { token: getToken(), idJoueurCible: idJoueurAffiche });
+  const reponse = await pronoFinal();
   if (!reponse.success) return;
   const p = reponse.prono;
 
@@ -938,7 +894,7 @@ function construireBlocPronosFinalAutres_() {
     charge = true;
 
     tableau.innerHTML = '<p class="note">Chargement...</p>';
-    const reponse = await apiGet('pronosFinalDesAutres', { token: getToken() });
+    const reponse = await pronosFinalDesAutres();
     if (!reponse.success || !reponse.joueurs.length) {
       tableau.innerHTML = '<p class="note">Aucun prono à afficher.</p>';
       return;
@@ -982,7 +938,7 @@ async function sauvegarderPronoFinal() {
     equipe18: document.getElementById('final-equipe-18').value,
   };
 
-  const reponse = await apiPost('sauvegarderPronoFinal', { equipes, idJoueurCible: idJoueurAffiche });
+  const reponse = await enregistrerPronoFinal(equipes);
   if (reponse.success) {
     statut.textContent = 'Enregistré ✓';
   } else if (reponse.reason === 'verrouille') {
@@ -1024,7 +980,7 @@ async function chargerSideBets() {
   const conteneur = document.getElementById('liste-side-bets');
   conteneur.innerHTML = '<p class="note">Chargement...</p>';
 
-  const reponse = await apiGet('sideBets');
+  const reponse = await sideBets();
   if (!reponse.success || !reponse.sideBets.length) {
     conteneur.innerHTML = '<p class="note">Aucun side bet en cours.</p>';
     return;
@@ -1070,10 +1026,8 @@ async function chargerClassement() {
   listeSideBets.style.display = 'none';
 
   if (classementActif === 'general') {
-    if (championAutomneGlobal === undefined) {
-      const repChampion = await apiGet('championAutomne');
-      championAutomneGlobal = repChampion.success ? repChampion.champion : null;
-    }
+    // Champion d'automne : pas encore porté, donc pas de badge pour l'instant.
+    if (championAutomneGlobal === undefined) championAutomneGlobal = null;
     if (championAutomneGlobal) {
       badge.textContent = `🏆 Champion d'automne : ${championAutomneGlobal.prenom} ${championAutomneGlobal.nom} (${formaterPoints_(championAutomneGlobal.points)} pts après la journée ${championAutomneGlobal.journee})`;
       badge.className = 'badge-automne';
@@ -1085,7 +1039,7 @@ async function chargerClassement() {
     badge.style.display = 'none';
   }
 
-  const reponse = await apiGet('classement', { type: classementActif });
+  const reponse = await classementLigue(classementActif);
   const entete = document.getElementById('entete-classement');
   const corps = document.getElementById('corps-classement');
   corps.innerHTML = '';
@@ -1171,7 +1125,7 @@ function initEcranAdmin() {
     conteneur.innerHTML = '<p class="note">Chargement...</p>';
 
     const journee = Number(selectHoraires.value);
-    const reponse = await apiGet('horairesJournee', { token: getToken(), journee });
+    const reponse = await horairesJournee(journee);
     if (!reponse.success || !reponse.matchs.length) {
       conteneur.innerHTML = '<p class="note">Aucun match trouvé pour cette journée.</p>';
       return;
@@ -1202,7 +1156,7 @@ function initEcranAdmin() {
         const inputHeure = conteneur.querySelector(`.input-heure-horaire[data-id-match="${idMatch}"]`);
         return { idMatch, date: inputDate.value, heure: inputHeure.value };
       });
-      const rep = await apiPost('sauvegarderHorairesAdmin', { journee, horaires });
+      const rep = await sauvegarderHorairesAdmin(journee, horaires);
       if (rep.success) {
         statut.textContent = `${rep.corriges} match(s) corrigé(s). Score exact : ${rep.scoreExact}`;
         statutJourneesGlobal = null;
@@ -1226,26 +1180,28 @@ function initEcranAdmin() {
     const statut = document.getElementById('statut-admin-cotes');
     statut.textContent = 'Récupération en cours...';
     const journee = Number(selectCotes.value);
-    const reponse = await apiPost('recupererCotesAdmin', { journee });
+    const reponse = await recupererCotesAdmin(journee);
     if (!reponse.success) {
       statut.textContent = reponse.reason === 'sofascore_indisponible'
         ? 'SofaScore ne répond pas, réessaie plus tard.'
         : 'Erreur, réessaie.';
       return;
     }
-    let texte = `${reponse.corriges} match(s) mis à jour.`;
-    if (reponse.echecs.length) texte += ` Échecs : ${reponse.echecs.join(' · ')}`;
+    let texte = `${reponse.miseAJour} match(s) mis à jour.`;
+    if (reponse.manquants.length) texte += ` Sans cotes : ${reponse.manquants.join(' · ')}`;
     statut.textContent = texte;
   });
 
   document.getElementById('btn-admin-classement-final').addEventListener('click', async () => {
     const statut = document.getElementById('statut-admin-classement-final');
     statut.textContent = 'Calcul en cours...';
-    const reponse = await apiPost('calculerClassementFinalAdmin', {});
-    if (reponse.success) {
-      statut.textContent = `Terminé — ${reponse.joueursTraites} joueur(s) traité(s).`;
-    } else if (reponse.reason === 'resultat_final_incomplet') {
-      statut.textContent = "L'onglet ResultatFinal n'est pas complet (18 positions attendues).";
+    const reponse = await calculerClassementFinalAdmin();
+    if (reponse.success && reponse.terminee) {
+      statut.textContent = `Classement final enregistré (${reponse.equipesEnregistrees} équipes).`;
+    } else if (reponse.success) {
+      statut.textContent = `Saison en cours : ${reponse.matchsJoues} match(s) joué(s) par équipe sur 34. Rien n'est enregistré.`;
+    } else if (reponse.reason === 'sofascore_indisponible') {
+      statut.textContent = 'SofaScore ne répond pas, réessaie plus tard.';
     } else {
       statut.textContent = 'Erreur, réessaie.';
     }
@@ -1258,17 +1214,15 @@ function initEcranAdmin() {
     const motDePasse = document.getElementById('admin-ajout-mdp').value.trim();
     if (!nom || !prenom || !motDePasse) { statut.textContent = 'Nom, prénom et mot de passe obligatoires.'; return; }
     statut.textContent = 'Ajout en cours...';
-    const reponse = await apiPost('ajouterJoueurAdmin', {
-      nom, prenom, motDePasse,
-      estAdmin: document.getElementById('admin-ajout-admin').checked,
-      estHighRoller: document.getElementById('admin-ajout-hr').checked,
+    const reponse = await appelerAdminJoueurs({
+      action: 'ajouter', nom, prenom, motDePasse,
+      highroller: document.getElementById('admin-ajout-hr').checked,
     });
     if (reponse.success) {
-      statut.textContent = `${prenom} ${nom} ajouté (id ${reponse.idJoueur}), mot de passe déjà défini.`;
+      statut.textContent = `${prenom} ${nom} ajouté, mot de passe déjà défini.`;
       document.getElementById('admin-ajout-nom').value = '';
       document.getElementById('admin-ajout-prenom').value = '';
       document.getElementById('admin-ajout-mdp').value = '';
-      document.getElementById('admin-ajout-admin').checked = false;
       document.getElementById('admin-ajout-hr').checked = false;
       listeJoueursGlobale = [];
       await chargerListeJoueurs();
@@ -1285,7 +1239,11 @@ function initEcranAdmin() {
     const nomChoisi = selectRetrait.options[selectRetrait.selectedIndex].textContent;
     if (!confirm(`Retirer définitivement ${nomChoisi} ? Ses pronos éventuels ne sont pas supprimés, juste sa fiche joueur.`)) return;
     statut.textContent = 'Suppression...';
-    const reponse = await apiPost('supprimerJoueurAdmin', { idJoueur });
+    const reponse = await appelerAdminJoueurs({ action: 'retirer', membreId: idJoueur });
+    if (reponse.reason === 'a_des_pronos') {
+      statut.textContent = `${nomChoisi} a déjà des pronos ou des paris : retrait refusé.`;
+      return;
+    }
     statut.textContent = reponse.success ? `${nomChoisi} retiré.` : 'Erreur, réessaie.';
     if (reponse.success) {
       listeJoueursGlobale = [];
@@ -1298,7 +1256,7 @@ function initEcranAdmin() {
     const conteneur = document.getElementById('resultat-historique');
     conteneur.innerHTML = '<p class="note">Chargement...</p>';
     const idJoueur = Number(selectHistorique.value);
-    const reponse = await apiGet('historiqueJoueur', { token: getToken(), idJoueur });
+    const reponse = await historiqueJoueur(idJoueur);
     if (!reponse.success) {
       conteneur.innerHTML = '<p class="note">Erreur ou accès refusé.</p>';
       return;

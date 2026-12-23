@@ -53,7 +53,10 @@
     <p class="sous-titre">Saison 2026 – 2027</p>
 
     <label>Ton nom</label>
-    <select id="select-joueur"><option value="">Chargement...</option></select>
+    <input type="text" id="input-nom" placeholder="Ton nom" autocomplete="family-name">
+
+    <label>Ton prénom</label>
+    <input type="text" id="input-prenom" placeholder="Ton prénom" autocomplete="given-name">
 
     <label>Mot de passe</label>
     <input type="password" id="input-mdp" placeholder="Ton mot de passe">
@@ -233,8 +236,7 @@
       <input type="text" id="admin-ajout-prenom" placeholder="Prénom">
       <label>Mot de passe</label>
       <input type="text" id="admin-ajout-mdp" placeholder="Mot de passe">
-      <label style="display:flex;align-items:center;gap:8px;margin-top:10px"><input type="checkbox" id="admin-ajout-admin"> Admin</label>
-      <label style="display:flex;align-items:center;gap:8px;margin:6px 0 14px"><input type="checkbox" id="admin-ajout-hr"> HighRoller</label>
+      <label style="display:flex;align-items:center;gap:8px;margin:10px 0 14px"><input type="checkbox" id="admin-ajout-hr"> HighRoller</label>
       <button id="btn-admin-ajouter" class="btn-principal">Ajouter le joueur</button>
       <p id="statut-admin-ajouter" class="note" style="margin-top:8px"></p>
     </div>
@@ -255,6 +257,8 @@
   </section>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="supabase-auth.js"></script>
 <script src="script.js"></script>
 </body>
 </html>
