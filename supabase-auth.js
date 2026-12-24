@@ -10,6 +10,13 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 // Renvoie { ok: true } ou { ok: false, raison }.
 // Même message si le nom/prénom n'existent pas ou si le mot de passe est faux :
 // on ne révèle pas qui est inscrit.
+// Liste des joueurs pour le menu de connexion (noms et prénoms seulement, sans connexion).
+async function listeJoueursConnexion() {
+  const { data, error } = await sb.rpc('liste_joueurs_connexion');
+  if (error) return { joueurs: [], erreur: error.message || 'erreur inconnue' };
+  return { joueurs: data || [], erreur: null };
+}
+
 async function connecterJoueur(nom, prenom, motDePasse) {
   const { data: email, error: errEmail } = await sb.rpc('email_de_connexion', {
     p_nom: nom,

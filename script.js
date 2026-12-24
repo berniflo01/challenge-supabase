@@ -142,7 +142,28 @@ async function init() {
     });
     return;
   }
+  await remplirListeConnexion();
   document.getElementById('vue-connexion').style.display = 'flex';
+}
+
+async function remplirListeConnexion() {
+  const select = document.getElementById('input-joueur');
+  const { joueurs, erreur } = await listeJoueursConnexion();
+  select.innerHTML = '<option value="">Choisis ton nom</option>';
+  if (erreur) {
+    select.innerHTML = '<option value="">Liste indisponible : ' + erreur + '</option>';
+    return;
+  }
+  if (joueurs.length === 0) {
+    select.innerHTML = '<option value="">Liste vide (0 joueur reçu)</option>';
+    return;
+  }
+  joueurs.forEach((j) => {
+    const option = document.createElement('option');
+    option.value = JSON.stringify([j.nom, j.prenom]);
+    option.textContent = j.prenom + ' ' + j.nom;
+    select.appendChild(option);
+  });
 }
 
 function afficherErreurChargement_() {
@@ -155,16 +176,16 @@ async function chargerListeJoueurs() {
 }
 
 async function connexion() {
-  const nom = document.getElementById('input-nom').value.trim();
-  const prenom = document.getElementById('input-prenom').value.trim();
+  const choix = document.getElementById('input-joueur').value;
   const motDePasse = document.getElementById('input-mdp').value;
   const erreur = document.getElementById('erreur-connexion');
   erreur.textContent = '';
 
-  if (!nom || !prenom || !motDePasse) {
-    erreur.textContent = 'Entre ton nom, ton prénom et ton mot de passe.';
+  if (!choix || !motDePasse) {
+    erreur.textContent = 'Choisis ton nom et entre ton mot de passe.';
     return;
   }
+  const [nom, prenom] = JSON.parse(choix);
 
   const reponse = await connecterJoueur(nom, prenom, motDePasse);
   if (!reponse.ok) {
